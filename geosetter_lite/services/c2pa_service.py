@@ -28,6 +28,7 @@ try:
 except Exception as _exc:  # platform-dependent: native library may be missing
     _c2pa = None
     _C2PA_IMPORT_ERROR = str(_exc)
+    print(f"Warning: c2pa library unavailable, Content Credentials verification disabled: {_exc}")
 
 
 @dataclass(frozen=True)

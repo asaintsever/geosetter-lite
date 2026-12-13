@@ -83,6 +83,9 @@ a = Analysis(
         # Include data directory with CSV files
         ('data/world_locations.csv', 'data'),
         ('data/README.md', 'data'),
+        # Official Content Credentials icon (badge artwork source)
+        ('geosetter_lite/resources/content_credentials_icon.svg',
+         'geosetter_lite/resources'),
     ] + get_webengine_helper_datas() + c2pa_datas,
     hiddenimports=[
         'PySide6.QtCore',
