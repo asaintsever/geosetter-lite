@@ -141,6 +141,27 @@ class SettingsDialog(QDialog):
         image_group.setLayout(image_layout)
         layout.addWidget(image_group)
 
+        # Content Credentials Group
+        c2pa_group = QGroupBox("Content Credentials")
+        c2pa_layout = QFormLayout()
+        c2pa_layout.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+
+        self.c2pa_badge_checkbox = QCheckBox("Show the Content Credentials (CR) badge on images")
+        self.c2pa_badge_checkbox.setChecked(self.app_settings.get('c2pa_badge_enabled', True))
+        c2pa_layout.addRow(self.c2pa_badge_checkbox)
+
+        c2pa_help_label = QLabel(
+            "When enabled, images carrying C2PA Content Credentials display a small\n"
+            "\"CR\" badge in the top-left corner. Clicking the badge shows the\n"
+            "credentials status and reports invalid signatures."
+        )
+        c2pa_help_label.setWordWrap(True)
+        c2pa_help_label.setStyleSheet("color: #a0a0a0; font-size: 11px;")
+        c2pa_layout.addRow(c2pa_help_label)
+
+        c2pa_group.setLayout(c2pa_layout)
+        layout.addWidget(c2pa_group)
+
         # Map Settings Group
         map_group = QGroupBox("Map")
         map_layout = QFormLayout()
@@ -253,6 +274,7 @@ class SettingsDialog(QDialog):
             self.cache_dir_edit.setText(ai_defaults['model_cache_dir'])
             self.backup_checkbox.setChecked(app_defaults.get('exiftool_create_backups', True))
             self.autorotate_checkbox.setChecked(app_defaults.get('auto_rotate_images', False))
+            self.c2pa_badge_checkbox.setChecked(app_defaults.get('c2pa_badge_enabled', True))
             self.preserve_zoom_checkbox.setChecked(app_defaults.get('preserve_map_zoom', True))
             self.zoom_slider.setValue(app_defaults.get('default_map_zoom', 10))
             self._on_preserve_zoom_changed()
@@ -266,6 +288,7 @@ class SettingsDialog(QDialog):
         app_settings = {
             'exiftool_create_backups': self.backup_checkbox.isChecked(),
             'auto_rotate_images': self.autorotate_checkbox.isChecked(),
+            'c2pa_badge_enabled': self.c2pa_badge_checkbox.isChecked(),
             'preserve_map_zoom': self.preserve_zoom_checkbox.isChecked(),
             'default_map_zoom': self.zoom_slider.value()
         }
@@ -306,6 +329,7 @@ class SettingsDialog(QDialog):
         app_settings = Config.get_app_settings()
         app_settings['exiftool_create_backups'] = settings['app_settings']['exiftool_create_backups']
         app_settings['auto_rotate_images'] = settings['app_settings']['auto_rotate_images']
+        app_settings['c2pa_badge_enabled'] = settings['app_settings']['c2pa_badge_enabled']
         app_settings['preserve_map_zoom'] = settings['app_settings']['preserve_map_zoom']
         app_settings['default_map_zoom'] = settings['app_settings']['default_map_zoom']
         Config.set_app_settings(app_settings)

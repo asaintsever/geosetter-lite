@@ -20,6 +20,7 @@ class Config:
             'preserve_map_zoom': True,
             'default_map_zoom': 10,
             'rename_pattern': '',
+            'c2pa_badge_enabled': True,
         }
     }
     

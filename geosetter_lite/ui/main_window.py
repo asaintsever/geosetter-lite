@@ -8,12 +8,18 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QLabel, QScrollArea, QMenu,
     QHeaderView, QMessageBox, QDialog, QPushButton, QApplication
 )
-from PySide6.QtCore import Qt, Signal, QEvent, QSize, QPoint, QTimer
+from PySide6.QtCore import Qt, Signal, QEvent, QSize, QPoint, QRect, QTimer, QThreadPool, QRunnable, QObject
 from PySide6.QtGui import QPixmap, QAction, QImage, QKeyEvent, QIcon, QPainter, QColor, QPen
 from PIL import Image, ImageOps
 from ..models.image_model import ImageModel
 from ..services.file_scanner import FileScanner
 from ..services.exiftool_service import ExifToolService, ExifToolError
+from ..services.c2pa_service import C2paService, C2paReport
+from .content_credentials import (
+    ContentCredentialsPopup,
+    C2paBadgeWidget,
+    BADGE_MARGIN_CSS,
+)
 from .metadata_editor import MetadataEditor
 from .map_panel import MapPanel
 from .table_delegates import CountryDelegate, DateTimeDelegate, TZOffsetDelegate
@@ -35,6 +41,30 @@ from .rotate_dialog import RotateDialog
 from .. import __version__
 
 
+class _C2paVerifyEmitter(QObject):
+    """Signal bridge delivering C2PA verification results to the UI thread."""
+
+    finished = Signal(Path, object)
+
+
+class _C2paVerifyTask(QRunnable):
+    """Runs C2PA verification off the UI thread."""
+
+    def __init__(self, service: C2paService, filepath: Path,
+                 emitter: _C2paVerifyEmitter):
+        super().__init__()
+        self._service = service
+        self._filepath = filepath
+        self._emitter = emitter
+
+    def run(self):
+        try:
+            report = self._service.verify(self._filepath)
+        except Exception as exc:  # defensive: never crash the worker
+            report = C2paReport(error=str(exc))
+        self._emitter.finished.emit(self._filepath, report)
+
+
 class MainWindow(QMainWindow):
     """Main application window"""
     
@@ -52,6 +82,14 @@ class MainWindow(QMainWindow):
         self.images: List[ImageModel] = []
         self.current_image: Optional[ImageModel] = None
         self.current_pixmap: Optional[QPixmap] = None  # Store original pixmap for resizing
+
+        # C2PA / Content Credentials state
+        self.c2pa_service = C2paService()
+        self.c2pa_badge: Optional[C2paBadgeWidget] = None
+        self._c2pa_pending: set = set()
+        self._c2pa_emitters: List[QObject] = []
+        self._c2pa_popup: Optional[ContentCredentialsPopup] = None
+        self._c2pa_popup_anchor: Optional[QPoint] = None
         self.reverse_geocoding_service = ReverseGeocodingService()
         
         # Timer for debouncing resize events
@@ -225,6 +263,13 @@ class MainWindow(QMainWindow):
         self.image_viewer.setStyleSheet("background-color: #2b2b2b; color: #888;")
         self.image_viewer.setText("Select an image to view")
         self.image_viewer.setScaledContents(False)  # We'll handle scaling manually
+        self.image_viewer.installEventFilter(self)  # Re-position the C2PA badge on label resize
+
+        # Content Credentials badge overlaid on the image viewer (hidden until
+        # an image carrying C2PA data is displayed)
+        self.c2pa_badge = C2paBadgeWidget(self.image_viewer)
+        self.c2pa_badge.hide()
+        self.c2pa_badge.clicked.connect(self._on_c2pa_badge_clicked)
         
         # Scroll area for image viewer
         self.scroll_area = QScrollArea()
@@ -450,6 +495,9 @@ class MainWindow(QMainWindow):
         self.table.clearSelection()
         self.current_image = None
         self.current_pixmap = None
+        if self.c2pa_badge is not None:
+            self.c2pa_badge.hide()
+        self._close_c2pa_popup()
         self.image_viewer.clear()
         self.image_viewer.setText("Select an image to view")
         
@@ -894,7 +942,12 @@ class MainWindow(QMainWindow):
             
             # Scale and display the pixmap
             self._scale_and_display_image()
-            
+
+            # Close any open Content Credentials popup and (re)start C2PA
+            # verification for the newly selected image.
+            self._close_c2pa_popup()
+            self._maybe_verify_c2pa(image)
+
             self.statusBar().showMessage(f"Displaying: {image.filename}")
             
         except Exception as e:
@@ -919,9 +972,129 @@ class MainWindow(QMainWindow):
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation
         )
-        
+
         self.image_viewer.setPixmap(scaled_pixmap)
-    
+
+        # Position the Content Credentials badge over the image (shown when
+        # the current image carries C2PA data, confirmed or provisional).
+        self._layout_c2pa_badge()
+
+    # ------------------------------------------------------------------
+    # C2PA / Content Credentials
+    # ------------------------------------------------------------------
+
+    def _c2pa_badge_enabled(self) -> bool:
+        """User preference controlling the CR badge overlay."""
+        return Config.get_app_settings().get('c2pa_badge_enabled', True)
+
+    def _has_provisional_c2pa(self, image: ImageModel) -> bool:
+        """Cheap synchronous signal that the file likely carries C2PA data:
+        ExifTool exposes C2PA JUMBF boxes under the JUMBF: tag group."""
+        metadata = image.metadata or {}
+        return any(key.startswith('JUMBF:') for key in metadata)
+
+    def _maybe_verify_c2pa(self, image: ImageModel) -> None:
+        """Start async C2PA verification if not already cached/pending."""
+        if not C2paService.is_available():
+            return
+        filepath = image.filepath
+        if self.c2pa_service.peek(filepath) is not None:
+            return
+        if filepath in self._c2pa_pending:
+            return
+        self._c2pa_pending.add(filepath)
+        emitter = _C2paVerifyEmitter()
+        emitter.finished.connect(self._on_c2pa_verified)
+        self._c2pa_emitters.append(emitter)
+        QThreadPool.globalInstance().start(
+            _C2paVerifyTask(self.c2pa_service, filepath, emitter)
+        )
+
+    def _on_c2pa_verified(self, filepath: Path, report: C2paReport) -> None:
+        """Main-thread callback when async verification completes."""
+        sender = self.sender()
+        if sender in self._c2pa_emitters:
+            self._c2pa_emitters.remove(sender)
+        self._c2pa_pending.discard(filepath)
+
+        if self.current_image is not None and self.current_image.filepath == filepath:
+            self._scale_and_display_image()
+            # Refresh an open popup with the verified report
+            if self._c2pa_popup is not None and self._c2pa_popup_anchor is not None:
+                self._open_c2pa_popup(self._c2pa_popup_anchor)
+
+    def _on_c2pa_badge_clicked(self) -> None:
+        """Open the Content Credentials popup just below the CR badge."""
+        if self.c2pa_badge is None:
+            return
+        anchor = self.c2pa_badge.mapToGlobal(
+            QPoint(0, self.c2pa_badge.height() + 4)
+        )
+        self._open_c2pa_popup(anchor)
+
+    def _layout_c2pa_badge(self) -> None:
+        """Show/position the CR badge over the top-left of the displayed image.
+
+        The badge is shown when the current image carries C2PA data: either
+        confirmed by verification, or provisionally by the presence of JUMBF
+        tags read by ExifTool (verification then runs asynchronously and
+        refreshes the display when it completes).
+        """
+        badge = self.c2pa_badge
+        if badge is None:
+            return
+        pixmap = self.image_viewer.pixmap()
+        image = self.current_image
+        show = False
+        if (
+            image is not None
+            and pixmap is not None
+            and not pixmap.isNull()
+            and self._c2pa_badge_enabled()
+        ):
+            report = self.c2pa_service.peek(image.filepath)
+            if report is not None:
+                show = report.present
+            else:
+                show = self._has_provisional_c2pa(image)
+                self._maybe_verify_c2pa(image)
+        if not show:
+            badge.hide()
+            return
+        offset_x = (self.image_viewer.width() - pixmap.width()) // 2
+        offset_y = (self.image_viewer.height() - pixmap.height()) // 2
+        badge.move(offset_x + BADGE_MARGIN_CSS, offset_y + BADGE_MARGIN_CSS)
+        badge.show()
+        badge.raise_()
+
+    def _open_c2pa_popup(self, anchor: QPoint) -> None:
+        """Open the Content Credentials popup anchored at *anchor* (global)."""
+        self._close_c2pa_popup()
+        report = C2paReport()
+        if self.current_image is not None:
+            report = self.c2pa_service.peek(self.current_image.filepath) or C2paReport()
+        popup = ContentCredentialsPopup(report, self)
+        popup.show_at(anchor)
+        self._c2pa_popup = popup
+        self._c2pa_popup_anchor = anchor
+
+    def _close_c2pa_popup(self) -> None:
+        if self._c2pa_popup is not None:
+            self._c2pa_popup.close()
+            self._c2pa_popup.deleteLater()
+            self._c2pa_popup = None
+            self._c2pa_popup_anchor = None
+
+    def refresh_c2pa_state(self) -> None:
+        """Re-check C2PA state for the current image (after metadata edits
+        which may have invalidated signatures)."""
+        if self.current_image is None:
+            return
+        self.c2pa_service.invalidate(self.current_image.filepath)
+        self._c2pa_pending.discard(self.current_image.filepath)
+        self._maybe_verify_c2pa(self.current_image)
+        self._scale_and_display_image()
+
     def show_context_menu(self, position):
         """
         Show context menu for the table
@@ -1847,6 +2020,17 @@ class MainWindow(QMainWindow):
                                 
                                 return True  # Event handled
         
+        # Handle resize events on the viewer label to reposition the Content
+        # Credentials badge: the label is resized after the pixmap changes and
+        # after panel/splitter resizes, so this keeps the badge glued to the
+        # image's top-left corner.
+        if (
+            hasattr(self, "image_viewer")
+            and obj is self.image_viewer
+            and event.type() == QEvent.Type.Resize
+        ):
+            self._layout_c2pa_badge()
+
         # Handle resize events for the scroll area to rescale the image
         if hasattr(self, 'scroll_area') and obj == self.scroll_area and event.type() == QEvent.Type.Resize:
             # Debounce resize events - only rescale after resizing has stopped for 150ms
@@ -1906,7 +2090,10 @@ class MainWindow(QMainWindow):
                         image = item.data(Qt.ItemDataRole.UserRole)
                         if image and image.filename in selected_filenames:
                             self.table.selectRow(row)
-    
+
+        # Edits may have invalidated C2PA signatures: re-verify.
+        self.refresh_c2pa_state()
+
     def _create_recycle_bin_icon(self) -> QIcon:
         """Create a recycle bin icon for context menu"""
         # Create smaller pixmap for better alignment (16x16 is standard for menu icons)
@@ -2249,6 +2436,9 @@ class MainWindow(QMainWindow):
             # Reload AI service with new settings
             ai_settings = Config.get_ai_settings()
             self.ai_service = AIService(ai_settings['model_cache_dir'])
+            # Apply the Content Credentials badge preference immediately
+            self._close_c2pa_popup()
+            self._scale_and_display_image()
             self.statusBar().showMessage("Settings updated")
     
     def _on_images_deleted(self, deleted_paths):
