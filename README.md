@@ -37,6 +37,13 @@ A comprehensive Python application for viewing and editing EXIF/IPTC/XMP metadat
 - **Keywords Auto-Update**: Automatically add country code and country name to keywords
 - **Metadata Repair**: Fix/repair corrupted metadata with ExifTool's repair function
 
+### Content Credentials (C2PA)
+
+- **Credential Detection & Verification**: Images carrying C2PA Content Credentials (JUMBF manifests) are detected and their cryptographic signature is verified **offline** (valid / invalid) using the [c2pa-python](https://github.com/contentauth/c2pa-python) library
+- **CR Badge**: Images with Content Credentials display the official Content Credentials badge in the top-left corner of the viewer (can be enabled/disabled in the settings dialog)
+- **Credentials Popup**: Clicking the badge shows the Content Credentials status - app/device used, issuer and issue date - and warns when the signature is invalid (content altered since signing, or untrusted certificate)
+- **Raw Manifest**: C2PA JUMBF tags are also listed in the Edit Metadata dialog (read through ExifTool)
+
 ### AI-Powered Features
 - **Photo Similarity Detection**: Find duplicate or similar photos using ResNet-based deep learning
   - Configurable similarity threshold (0.0-1.0)
@@ -141,7 +148,7 @@ The application features a flexible 3-pane layout with resizable borders:
   - **Keywords** (editable) - Semicolon-separated display, auto-includes country info
   - **Created Date** (editable) - EXIF:CreateDate, XMP-exif:DateTimeDigitized (auto-set from Taken Date)
 
-- **Bottom-Left Panel**: Image viewer showing the first selected image
+- **Bottom-Left Panel**: Image viewer showing the first selected image. Images carrying Content Credentials display the "CR" badge in the top-left corner; click it to see the credentials status
 
 - **Right Panel**: Interactive OpenStreetMap with toolbar displaying:
   - **All Images**: Gray markers for all images with GPS coordinates
@@ -198,6 +205,7 @@ All three panes can be resized by dragging the borders between them.
   - Similarity threshold slider (0.0-1.0)
   - Model cache directory selection
   - Reset to defaults option
+  - Content Credentials: toggle the "CR" badge display on images carrying C2PA data
 
 **Panes:**
 - **Resize Panes**: Drag the borders between panes to adjust their sizes
@@ -244,6 +252,7 @@ Keywords are automatically managed:
 - **PySide6**: Qt-based GUI framework (includes QtWebEngineWidgets for map display)
 - **Pillow**: Image loading, manipulation, and thumbnail generation
 - **requests**: HTTP library for reverse geocoding API calls
+- **c2pa-python**: C2PA Content Credentials manifest reading and signature verification
 
 **External Requirements:**
 - **ExifTool**: Must be installed on your system for reading/writing EXIF/IPTC/XMP metadata
@@ -384,6 +393,8 @@ This project uses the following third-party libraries:
 - **PyTorch** (BSD-style License): Deep learning framework
 - **torchvision** (BSD License): Computer vision models and utilities
 - **transformers** (Apache 2.0): Hugging Face transformers library
+- **c2pa-python** (MIT OR Apache-2.0): Python bindings for the C2PA (c2pa-rs) library
+- **Content Credentials icon** (public domain, trademarked): Official C2PA "cr" icon, bundled to flag media carrying Content Credentials
 - **Leaflet** (BSD 2-Clause): JavaScript library for interactive maps (loaded from CDN)
 - **OpenStreetMap** (ODbL): Map tiles and data
 - **Nominatim** (GPL v2): Reverse geocoding service (used as web service, not linked)
@@ -399,3 +410,4 @@ The use of PySide6 under LGPL v3 is compatible with Apache 2.0 licensing as long
 - **PyTorch** - Deep learning framework
 - **Hugging Face** - Pre-trained models (ResNet, CLIP)
 - **OpenAI** - CLIP model architecture
+- **C2PA / Content Authenticity Initiative** - Content Credentials specification and official icon

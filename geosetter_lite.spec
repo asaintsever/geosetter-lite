@@ -60,15 +60,30 @@ def get_webengine_helper_datas():
         pass
     return datas
 
+def get_c2pa_native():
+    """Collect the c2pa native extension (datas/binaries/hiddenimports).
+
+    c2pa-python ships a compiled native library; without collecting it the
+    packaged app fails at runtime when importing c2pa.
+    """
+    try:
+        from PyInstaller.utils.hooks import collect_all
+        return collect_all('c2pa')
+    except Exception:
+        return ([], [], ['c2pa'])
+
+
+c2pa_datas, c2pa_binaries, c2pa_hiddenimports = get_c2pa_native()
+
 a = Analysis(
     ['main.py'],
     pathex=[project_root],
-    binaries=[],
+    binaries=c2pa_binaries,
     datas=[
         # Include data directory with CSV files
         ('data/world_locations.csv', 'data'),
         ('data/README.md', 'data'),
-    ] + get_webengine_helper_datas(),
+    ] + get_webengine_helper_datas() + c2pa_datas,
     hiddenimports=[
         'PySide6.QtCore',
         'PySide6.QtGui',
@@ -102,6 +117,8 @@ a = Analysis(
         'geosetter_lite.services.reverse_geocoding_service',
         'geosetter_lite.services.file_scanner',
         'geosetter_lite.services.ai_service',
+        'geosetter_lite.services.c2pa_service',
+        'geosetter_lite.ui.content_credentials',
         # Models
         'geosetter_lite.models',
         'geosetter_lite.models.image_model',
@@ -111,7 +128,7 @@ a = Analysis(
         'geosetter_lite.core.utils',
         # Resources
         'geosetter_lite.resources.resources_rc',
-    ],
+    ] + c2pa_hiddenimports + ['cryptography'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
